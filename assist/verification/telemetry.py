@@ -58,11 +58,11 @@ class Telemetry:
         ``PhaseTiming`` a ``self.stats.phases``.
         """
 
-        start = time.monotonic()
+        start = time.perf_counter()
         try:
             yield
         finally:
-            duration = time.monotonic() - start
+            duration = time.perf_counter() - start
             self.stats.phases.append(
                 PhaseTiming(name=name, duration_seconds=duration)
             )

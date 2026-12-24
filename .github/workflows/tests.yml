@@ -20,7 +20,7 @@ jobs:
         python: ["3.11", "3.13"]
     runs-on: ${{ matrix.os }}
     env:
-      ASSIST_TS_TEMPLATE: ${{ github.workspace }}/.ts_template
+      ASSIST_TS_TEMPLATE: ${{ github.workspace }}/ts_template
     steps:
       - uses: actions/checkout@v5
 
@@ -37,8 +37,8 @@ jobs:
 
       - name: Prepara template TypeScript (vitest + fast-check)
         run: |
-          mkdir .ts_template
-          cd .ts_template
+          mkdir ts_template
+          cd ts_template
           npm init -y
           npm install vitest fast-check typescript --no-audit --no-fund
 
