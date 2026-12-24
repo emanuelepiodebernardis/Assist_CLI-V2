@@ -7,6 +7,8 @@ lanciano vitest per davvero. Ogni run vitest impiega circa 0.7-1s: la
 suite resta sotto i 35s complessivi (al massimo 4 run reali).
 """
 
+import os
+
 import pytest
 
 from assist.llm.base import LLMClient
@@ -14,7 +16,7 @@ from assist.verification import ts_runner
 from assist.verification.ts_fix_loop import TsValidatedFixLoop
 from assist.verification.ts_runner import TsSandboxRunner, ts_available
 
-REAL_TEMPLATE_DIR = "/tmp/ts_template"
+REAL_TEMPLATE_DIR = os.environ.get("ASSIST_TS_TEMPLATE", "/tmp/ts_template")
 
 pytestmark = pytest.mark.skipif(
     not ts_available(), reason="template TypeScript non disponibile"

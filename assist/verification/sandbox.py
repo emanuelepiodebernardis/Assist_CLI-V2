@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 from assist.verification.evidence import SandboxResult
+from assist.verification.sandbox_env import sandbox_env
 
 DEFAULT_TIMEOUT_SECONDS = 30
 
@@ -91,8 +92,15 @@ class SandboxRunner:
         self,
         files: dict[str, str],
         entry: str,
+        output_name: str | None = None,
+        output_out: list[str] | None = None,
     ) -> SandboxResult:
-        """Esegue un singolo script Python nella sandbox."""
+        """Esegue un singolo script Python nella sandbox.
+
+        Se indicato, il contenuto del file `output_name` scritto dallo
+        script viene appeso a `output_out` (stdout e' troncato, un
+        file no).
+        """
 
         workdir = Path(tempfile.mkdtemp(prefix="assist_sandbox_"))
 
@@ -107,6 +115,8 @@ class SandboxRunner:
                 cwd=workdir,
             )
         finally:
+            if output_name is not None and output_out is not None:
+                output_out.append(_read_output(workdir / output_name))
             shutil.rmtree(workdir, ignore_errors=True)
 
     def _run(
@@ -122,13 +132,12 @@ class SandboxRunner:
                 cmd,
                 cwd=cwd,
                 capture_output=True,
+                stdin=subprocess.DEVNULL,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=self.timeout_seconds,
-                env={
-                    "PATH": _safe_path(),
-                    "PYTHONDONTWRITEBYTECODE": "1",
-                    "PYTHONIOENCODING": "utf-8",
-                },
+                env=sandbox_env(cwd),
             )
             duration = time.monotonic() - start
 
@@ -159,7 +168,8 @@ class SandboxRunner:
             )
 
 
-def _safe_path() -> str:
-    import os
+def _read_output(path: Path) -> str:
+    if not path.is_file():
+        return ""
 
-    return os.environ.get("PATH", "")
+    return path.read_text(encoding="utf-8", errors="replace")

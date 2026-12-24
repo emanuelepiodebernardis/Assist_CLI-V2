@@ -827,3 +827,24 @@ Stato degli item alla luce del lavoro v4.x-v5.0.1 (Proof Engine).
 - `max_input_tokens` non usato — **RESOLVED v5.1**: collegato al judge
   (`max_input_chars = max_input_tokens * 4`, troncamento evidenze con
   nota esplicita)
+
+---
+
+## 12. Aggiornamento v6.0
+
+Risolti: sandbox inutilizzabile su Windows (mancava `SYSTEMROOT`),
+dipendenze e file di configurazione assenti dal pacchetto installato,
+parametro `temperature` rifiutato dall'SDK Anthropic 2.x, hook Claude Code
+che non riceveva il file modificato, mutanti contati come uccisi quando
+la sandbox non partiva.
+
+Aperti:
+
+- **medium** — I comandi `review`, `refactor`, `explain`, `test`, `diff` e
+  `repo` non sono stati rivisti. In particolare `GlobalVerifier` imposta
+  sempre `coherent_with_task = True` e non controlla la sintassi
+  dell'output di `test`.
+- **medium** — `DeadCodeDetector` vede solo le chiamate nello stesso file:
+  una funzione usata altrove può risultare inutilizzata.
+- **low** — Il flusso TypeScript su Windows usa una junction al posto del
+  symlink; è coperto solo dalla CI.

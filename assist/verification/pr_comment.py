@@ -23,7 +23,7 @@ _MAX_SANDBOX_LOG_CHARS = 1_500
 _MAX_SANDBOX_LOG_LINES = 30
 _MAX_MUTANT_DETAIL_ROWS = 25
 
-_STATUS_BADGE = {"pass": "✅", "warn": "⚠️", "fail": "❌"}
+_STATUS_BADGE = {"pass": "✅", "warn": "⚠️", "fail": "❌", "error": "🚫"}
 
 _TRUNCATION_NOTE = "\n\n> ⚠️ (output troncato)\n"
 
@@ -74,7 +74,7 @@ def _render_header(
     outputs: list[tuple[str, VerificationOutput]],
 ) -> str:
     """Costruisce l'header con il conteggio pass/warn/fail."""
-    counts = {"pass": 0, "warn": 0, "fail": 0}
+    counts = {"pass": 0, "warn": 0, "fail": 0, "error": 0}
 
     for _, output in outputs:
         status = output.verdict.status
@@ -89,6 +89,9 @@ def _render_header(
         f"⚠️ {counts['warn']} warn · "
         f"❌ {counts['fail']} fail"
     )
+
+    if counts["error"]:
+        summary += f" · 🚫 {counts['error']} non verificabili"
 
     return "## 🔬 Assist Proof Engine\n\n" + summary
 

@@ -189,8 +189,7 @@ class SkillResolver:
             skills_path == _DEFAULT_SKILLS_PATH
             and not path.exists()
         ):
-            package_root = Path(__file__).resolve().parents[2]
-            candidate = package_root / _DEFAULT_SKILLS_PATH
+            candidate = Path(__file__).resolve().parents[1] / "skills"
 
             if candidate.exists():
                 path = candidate

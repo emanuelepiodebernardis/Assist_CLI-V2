@@ -177,3 +177,15 @@ eventualmente come evidenza opzionale futura).
   reali (boltons, humanize, toolz) a commit pinnati, pipeline
   evidence-only. Mutation score medio dei test dei manutentori: 66.1%
   (16-88%). Il verdetto segue la qualita' reale dei test.
+
+## Versione 6.0 — Prova del comportamento
+
+- [x] `assist prove`: confronto tra due versioni eseguite sugli stessi input
+- [x] Sandbox funzionante su Windows e con progetti a pacchetti (`src/`, conftest)
+- [x] Esito "non verificabile" distinto da "fallito"
+- [x] I test scritti dal modello segnalano (`warn`), non condannano
+- [x] Pacchetto installabile fuori dal repository, SDK Anthropic 2.x
+- [ ] `prove` su un'intera pull request (`--diff`)
+- [ ] Funzioni asincrone e tipi definiti in altri moduli
+- [ ] Report in inglese
+- [ ] Pubblicazione su PyPI

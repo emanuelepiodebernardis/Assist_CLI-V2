@@ -8,7 +8,14 @@ sotto verifica (inclusi i mutanti) durante l'esecuzione?*
 `SandboxRunner` esegue codice e test in un **sottoprocesso Python
 separato**, in una **directory temporanea usa-e-getta** cancellata a
 fine run, con **timeout** configurabile e ambiente minimale
-(solo `PATH`, `PYTHONDONTWRITEBYTECODE`, `PYTHONIOENCODING`).
+(`PATH`, poche variabili di sistema necessarie ad avviare Python; home e
+file temporanei puntano dentro la sandbox). Chiavi API e altre variabili
+dell'utente non vengono passate.
+
+`assist prove` chiama le funzioni con input generati. Per evitare
+incidenti blocca scritture su file, processi e rete dal codice Python:
+e' una protezione da errori, **non** una barriera contro codice ostile,
+che puo' aggirarla.
 
 Cosa NON impedisce: accesso alla rete, lettura di file di sistema
 leggibili dall'utente, uso di CPU/memoria entro il timeout.

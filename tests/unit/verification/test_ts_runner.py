@@ -7,6 +7,7 @@ i tempi della suite si tengono al minimo i run reali (5 esecuzioni
 di vitest, ciascuna 2-5s).
 """
 
+import os
 from pathlib import Path
 
 import pytest
@@ -19,7 +20,7 @@ from assist.verification.ts_runner import (
     vitest_report_to_evidence,
 )
 
-REAL_TEMPLATE_DIR = "/tmp/ts_template"
+REAL_TEMPLATE_DIR = os.environ.get("ASSIST_TS_TEMPLATE", "/tmp/ts_template")
 
 _template_presente = (
     Path(REAL_TEMPLATE_DIR) / "node_modules" / ".bin" / "vitest"

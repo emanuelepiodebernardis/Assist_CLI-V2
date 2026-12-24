@@ -77,7 +77,8 @@ def test_ts_property_catches_bug_missed_by_unit_test(tmp_path):
     assert evidence.baseline_tests.passed
     assert evidence.property_tests is not None
     assert not evidence.property_tests.passed
-    assert result.verdict.status == "fail"
+    # La proprieta' l'ha scritta il modello: segnala, non condanna.
+    assert result.verdict.status == "warn"
 
 
 def test_ts_evidence_only_pass(tmp_path):

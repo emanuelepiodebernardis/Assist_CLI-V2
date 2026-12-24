@@ -19,7 +19,7 @@ def test_provider_openai_uses_configured_models():
 
     assert isinstance(client, OpenAICompatibleClient)
     # modello strong dalla config di default
-    assert client.model == "claude-sonnet-4-6"
+    assert client.model == "claude-sonnet-5-6"
 
 
 def test_provider_openai_alias_compatible():

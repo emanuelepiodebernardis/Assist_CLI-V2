@@ -20,17 +20,18 @@ from assist.schemas.models import SemanticAnalysis
 from assist.utils.safe_text import safe_read_text
 from assist.verification.boundary_agent import BoundaryTestAgent
 from assist.verification.coverage_map import build_coverage_map
-from assist.verification.dependency_collector import DependencyCollector
 from assist.verification.docker_sandbox import make_sandbox
 from assist.verification.evidence import (
     EvidenceBundle,
     MutationReport,
+    SandboxResult,
     TestRunEvidence,
     VerificationOutput,
 )
 from assist.verification.fix_loop import ValidatedFixLoop
 from assist.verification.judge import EvidenceJudge
 from assist.verification.mutation import MutationEngine
+from assist.verification.project_layout import ProjectLayout, resolve_layout
 from assist.verification.property_agent import PropertyTestAgent
 from assist.verification.pytest_report import parse_junit_xml
 from assist.verification.test_discovery import TestDiscovery
@@ -48,6 +49,14 @@ from assist.verification.ts_test_agents import (
 
 _PYTEST_SUMMARY = re.compile(r"(\d+) (?:failed|error)", re.IGNORECASE)
 _PYTEST_COLLECTED = re.compile(r"(\d+) (?:passed|failed|error)")
+_MISSING_MODULE = re.compile(r"No module named ['\"]([\w.]+)['\"]")
+
+# Codici di uscita di pytest che non parlano del codice sotto test.
+_PYTEST_INFRA_EXITS = {
+    3: "errore interno di pytest",
+    4: "pytest avviato con argomenti non validi",
+    5: "nessun test raccolto",
+}
 
 
 class VerificationPipeline:
@@ -63,6 +72,7 @@ class VerificationPipeline:
         audience: str = "dev",
         use_docker: bool = False,
         max_input_chars: int = 24000,
+        generated_tests_can_fail: bool = False,
     ) -> None:
         self.sandbox = make_sandbox(
             timeout_seconds=sandbox_timeout,
@@ -81,6 +91,7 @@ class VerificationPipeline:
             mutation_threshold=mutation_threshold,
             audience=audience,
             max_input_chars=max_input_chars,
+            generated_tests_can_fail=generated_tests_can_fail,
         )
         self.fix_loop = ValidatedFixLoop(
             llm=strong_llm,
@@ -130,22 +141,7 @@ class VerificationPipeline:
         except Exception as exc:  # analisi best-effort
             evidence.notes.append(f"Analisi semantica saltata: {exc}")
 
-        # 2b. Dipendenze locali (per sandbox multi-file)
-        deps: dict[str, str] = {}
-        try:
-            deps = DependencyCollector().collect(str(target))
-        except Exception as exc:
-            evidence.notes.append(
-                f"Raccolta dipendenze saltata: {exc}"
-            )
-
-        if deps:
-            evidence.dependencies = sorted(deps)
-            evidence.notes.append(
-                f"Sandbox multi-file: incluse {len(deps)} dipendenze locali."
-            )
-
-        # 2c. Auto-discovery dei test se non indicati
+        # 2b. Auto-discovery dei test se non indicati
         if tests_path is None:
             discovered = TestDiscovery().find_tests(str(target))
             if discovered:
@@ -155,27 +151,35 @@ class VerificationPipeline:
                     f"Test scoperti automaticamente: {discovered}"
                 )
 
+        if tests_path and not Path(tests_path).exists():
+            evidence.notes.append(
+                f"File di test indicato ma non trovato: {tests_path}"
+            )
+            tests_path = None
+
+        # 2c. Struttura del progetto (package, conftest, dipendenze)
+        layout = self._resolve_layout(target, tests_path, evidence)
+        deps = layout.extra_files
+        module_key = layout.module_key
+
         # 3. Test esistenti
         existing_test_source = ""
         if tests_path:
-            test_file = Path(tests_path)
-            if test_file.exists():
-                existing_test_source = safe_read_text(test_file)
-                evidence.baseline_tests = self._run_tests(
-                    source, module_name, existing_test_source,
-                    "baseline", deps,
-                )
-            else:
-                evidence.notes.append(
-                    f"File di test indicato ma non trovato: {tests_path}"
-                )
+            existing_test_source = safe_read_text(Path(tests_path))
+            evidence.baseline_tests = self._run_tests(
+                source, module_key, existing_test_source,
+                "baseline", deps, layout.test_path,
+            )
+
+            if evidence.baseline_tests.infra_error:
+                return self._finish(evidence, source)
 
         # 4-5. Test boundary generati dal modello fast
         boundary_source = ""
         if self.generate_boundary_tests:
             boundary_source = self.boundary_agent.generate(
                 source=source,
-                module_name=module_name,
+                module_name=layout.import_name,
                 semantic=semantic,
             )
 
@@ -214,7 +218,7 @@ class VerificationPipeline:
         if self.generate_boundary_tests:
             raw_props = self.property_agent.generate(
                 source=source,
-                module_name=module_name,
+                module_name=layout.import_name,
                 semantic=semantic,
             )
 
@@ -243,40 +247,74 @@ class VerificationPipeline:
                         evidence.property_tests = None
                         property_source = ""
 
-        # 6. Mutation testing (usa il test set piu' completo disponibile)
-        mutation_test_source = "\n\n".join(
-            src
-            for src in (
-                existing_test_source,
-                boundary_source,
-                property_source,
+        # 6. Mutation testing con tutti i test verdi disponibili. Un test
+        #    gia' rosso "ucciderebbe" ogni mutante: va escluso.
+        green_tests = {
+            path: test_source
+            for path, test_source, run in (
+                (
+                    layout.test_path,
+                    existing_test_source,
+                    evidence.baseline_tests,
+                ),
+                (
+                    _generated_test_name("boundary", module_key),
+                    boundary_source,
+                    evidence.boundary_tests,
+                ),
+                (
+                    _generated_test_name("property", module_key),
+                    property_source,
+                    evidence.property_tests,
+                ),
             )
-            if src
+            if test_source and run is not None and run.passed
+        }
+        baseline_red = (
+            evidence.baseline_tests is not None
+            and not evidence.baseline_tests.passed
         )
 
-        if mutation_test_source:
+        if baseline_red:
+            evidence.mutation = MutationReport(
+                skipped_reason=(
+                    "I test esistenti falliscono gia' sul codice "
+                    "originale: prima vanno resi verdi."
+                )
+            )
+        elif green_tests:
+            test_paths = list(green_tests)
+            main_test = test_paths[0]
+            mutation_files = {
+                **deps,
+                **{p: green_tests[p] for p in test_paths[1:]},
+            }
+
             # Per-test coverage: contro ogni mutante solo i test che
             # coprono la riga mutata (riduzione 50-80% del tempo).
             cov_map = build_coverage_map(
                 source=source,
-                module_name=module_name,
-                test_source=mutation_test_source,
-                test_file_name="test_target.py",
+                module_name=module_key,
+                test_source=green_tests[main_test],
+                test_file_name=main_test,
                 sandbox=self.sandbox,
-                extra_files=deps,
+                extra_files=mutation_files,
+                test_paths=test_paths,
             )
 
             evidence.mutation = self.mutation_engine.run(
                 source=source,
-                module_name=module_name,
-                test_source=mutation_test_source,
+                module_name=module_key,
+                test_source=green_tests[main_test],
+                test_file_name=main_test,
                 target_lines=target_lines,
-                extra_files=deps,
+                extra_files=mutation_files,
                 coverage_map=cov_map if cov_map.available else None,
+                test_paths=test_paths,
             )
         else:
             evidence.mutation = MutationReport(
-                skipped_reason="Nessun test disponibile."
+                skipped_reason="Nessun test verde disponibile."
             )
 
         # 7. Verdetto
@@ -288,11 +326,45 @@ class VerificationPipeline:
             verdict=verdict,
             evidence=evidence,
             source=source,
-            module_name=module_name,
+            layout=layout,
             existing_test_source=existing_test_source,
             boundary_source=boundary_source,
-            deps=deps,
         )
+
+        return VerificationOutput(
+            verdict=verdict,
+            evidence=evidence,
+            report_markdown=self._render_report(evidence, verdict),
+        )
+
+    def _resolve_layout(
+        self,
+        target: Path,
+        tests_path: str | None,
+        evidence: EvidenceBundle,
+    ) -> ProjectLayout:
+        """Calcola il layout di sandbox e lo annota nelle evidenze."""
+
+        layout = resolve_layout(target, tests_path)
+        evidence.notes.extend(layout.notes)
+
+        if layout.extra_files:
+            evidence.dependencies = sorted(layout.extra_files)
+            evidence.notes.append(
+                "Sandbox multi-file: inclusi "
+                f"{len(layout.extra_files)} file del progetto."
+            )
+
+        return layout
+
+    def _finish(
+        self,
+        evidence: EvidenceBundle,
+        source: str,
+    ) -> VerificationOutput:
+        """Chiude la verifica con le evidenze raccolte fin qui."""
+
+        verdict = self.judge.judge(evidence, source)
 
         return VerificationOutput(
             verdict=verdict,
@@ -517,10 +589,9 @@ class VerificationPipeline:
         verdict,
         evidence: EvidenceBundle,
         source: str,
-        module_name: str,
+        layout: ProjectLayout,
         existing_test_source: str,
         boundary_source: str,
-        deps: dict[str, str],
     ):
         """Se il verdetto e' fail per test rossi, tenta un fix e lo
         accetta solo dopo il pass dei test in sandbox."""
@@ -530,18 +601,21 @@ class VerificationPipeline:
 
         failing_source = ""
         failure_summary = ""
+        test_path = ""
 
         if (
             evidence.baseline_tests is not None
             and not evidence.baseline_tests.passed
         ):
             failing_source = existing_test_source
+            test_path = layout.test_path
             failure_summary = evidence.baseline_tests.failure_summary
         elif (
             evidence.boundary_tests is not None
             and not evidence.boundary_tests.passed
         ):
             failing_source = boundary_source
+            test_path = _generated_test_name("boundary", layout.module_key)
             failure_summary = evidence.boundary_tests.failure_summary
 
         if not failing_source:
@@ -549,11 +623,12 @@ class VerificationPipeline:
 
         result = self.fix_loop.run(
             source=source,
-            module_name=module_name,
+            module_name=layout.module_key,
             test_source=failing_source,
             failure_summary=failure_summary,
-            extra_files=deps,
+            extra_files=layout.extra_files,
             initial_fix=verdict.proposed_fix,
+            test_path=test_path,
         )
 
         if result.success:
@@ -578,15 +653,24 @@ class VerificationPipeline:
         test_source: str,
         label: str,
         extra_files: dict[str, str] | None = None,
+        test_path: str = "",
     ) -> TestRunEvidence:
         junit_out: list[str] = []
+        test_path = test_path or _generated_test_name(label, module_name)
 
         result = self.sandbox.run_pytest(
             files={
                 f"{module_name}.py": source,
-                f"test_{label}_{module_name}.py": test_source,
+                test_path: test_source,
                 **(extra_files or {}),
             },
+            extra_args=[
+                "-q",
+                "--no-header",
+                "-p",
+                "no:cacheprovider",
+                test_path,
+            ],
             collect_report=True,
             junit_xml_out=junit_out,
         )
@@ -624,12 +708,18 @@ class VerificationPipeline:
             tests_collected=collected,
             tests_failed=failed,
             failure_summary=failure_summary,
+            infra_error=_infra_error(result, collected, module_name),
             sandbox=result,
         )
 
     @staticmethod
     def _render_report(evidence, verdict) -> str:
-        icon = {"pass": "PASS", "warn": "WARN", "fail": "FAIL"}[verdict.status]
+        icon = {
+            "pass": "PASS",
+            "warn": "WARN",
+            "fail": "FAIL",
+            "error": "NON VERIFICABILE",
+        }[verdict.status]
 
         lines = [
             f"# Verifica: {evidence.target_file}",
@@ -670,6 +760,42 @@ class VerificationPipeline:
             ]
 
         return "\n".join(lines)
+
+
+def _generated_test_name(label: str, module_name: str) -> str:
+    return f"test_{label}_{module_name.replace('/', '_')}.py"
+
+
+def _infra_error(
+    result: SandboxResult,
+    collected: int,
+    module_name: str,
+) -> str:
+    """Perche' i test non sono partiti, o stringa vuota se l'esito
+    parla davvero del codice sotto verifica."""
+
+    if result.ok or result.timed_out:
+        return ""
+
+    if result.exit_code in _PYTEST_INFRA_EXITS:
+        return _PYTEST_INFRA_EXITS[result.exit_code]
+
+    output = result.stdout + "\n" + result.stderr
+
+    if result.exit_code == 2 or collected == 0:
+        own_package = module_name.split("/")[0]
+
+        for match in _MISSING_MODULE.finditer(output):
+            missing = match.group(1)
+
+            if missing.split(".")[0] != own_package:
+                return f"manca il modulo '{missing}'"
+
+    if collected == 0 and result.exit_code != 2:
+        last_line = output.strip().splitlines()[-1:] or ["nessun output"]
+        return f"pytest non si avvia: {last_line[0][:200]}"
+
+    return ""
 
 
 def _extract_failures(output: str) -> str:

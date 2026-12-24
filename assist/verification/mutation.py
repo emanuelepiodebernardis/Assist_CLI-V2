@@ -12,6 +12,9 @@ gli AI code reviewer basati solo su LLM non hanno.
 import ast
 import copy
 import hashlib
+import os
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 
 from assist.verification.coverage_map import CoverageMap
 from assist.verification.evidence import (
@@ -20,6 +23,16 @@ from assist.verification.evidence import (
     MutationReport,
 )
 from assist.verification.sandbox import SandboxRunner
+
+# Codici di uscita di pytest che dimostrano che i test hanno notato la
+# mutazione: 1 = asserzione fallita, 2 = il modulo mutato non si importa.
+_KILLING_EXIT_CODES = (1, 2)
+
+# Meta' dei processori: il computer resta usabile.
+_MAX_WORKERS = max(1, min(6, (os.cpu_count() or 2) // 2))
+
+# Oltre questa lunghezza la riga di comando rischia i limiti di Windows.
+_MAX_NODE_IDS_CHARS = 20_000
 
 _COMPARE_SWAPS: dict[type, type] = {
     ast.Lt: ast.LtE,
@@ -277,6 +290,22 @@ def _mutant_cache_key(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _pytest_selection(
+    node_ids: tuple[str, ...] | None,
+    test_paths: list[str] | None,
+) -> list[str]:
+    """Argomenti posizionali di pytest: test mirati se possibile,
+    altrimenti i file di test interi."""
+
+    if node_ids and sum(map(len, node_ids)) <= _MAX_NODE_IDS_CHARS:
+        return list(node_ids)
+
+    if node_ids:
+        return sorted({n.split("::", 1)[0] for n in node_ids})
+
+    return list(test_paths or [])
+
+
 def _site_priority(
     lineno: int,
     description: str,
@@ -323,6 +352,7 @@ class MutationEngine:
         # crea una interna vuota.
         self.cache: dict[str, bool] = cache if cache is not None else {}
         self.cache_hits: int = 0
+        self._lock = Lock()
 
     def generate_mutants(
         self,
@@ -400,6 +430,7 @@ class MutationEngine:
         target_lines: set[int] | None = None,
         extra_files: dict[str, str] | None = None,
         coverage_map: CoverageMap | None = None,
+        test_paths: list[str] | None = None,
     ) -> MutationReport:
         """Esegue mutation testing: per ogni mutante, i test devono fallire.
 
@@ -416,6 +447,9 @@ class MutationEngine:
         alcun test in sandbox. Se `coverage_map` e' `None` o non
         `available`, il comportamento resta identico a prima: si
         esegue sempre l'intera suite per ogni mutante (retrocompatibile).
+
+        `test_paths` elenca i file di test da eseguire; se omesso
+        pytest usa la sua auto-discovery nella sandbox.
 
         Ogni esito (ucciso/sopravvissuto) e' memorizzato in `self.cache`
         sotto una chiave derivata da sorgente mutato, test, extra_files
@@ -436,79 +470,104 @@ class MutationEngine:
 
         use_coverage = coverage_map is not None and coverage_map.available
 
-        killed = 0
-        surviving: list[MutantResult] = []
-
-        for mutant, mutated_source in mutants:
+        def outcome(item: tuple[Mutant, str]) -> tuple[bool | None, str]:
+            mutant, mutated_source = item
             node_ids: tuple[str, ...] | None = None
 
             if use_coverage:
                 assert coverage_map is not None
                 covering_tests = coverage_map.tests_for_line(mutant.lineno)
+                at_import = coverage_map.runs_at_import(mutant.lineno)
 
-                if not covering_tests:
-                    surviving.append(
-                        MutantResult(
-                            mutant=mutant,
-                            killed=False,
-                            detail="nessun test copre la riga",
-                        )
-                    )
-                    continue
+                if not covering_tests and not at_import:
+                    return False, "nessun test copre la riga"
 
-                node_ids = tuple(sorted(covering_tests))
+                # Una riga eseguita all'import (costanti, default) puo'
+                # influenzare qualunque test: si esegue l'intera suite.
+                if not at_import:
+                    node_ids = tuple(sorted(covering_tests))
 
-            cache_key = _mutant_cache_key(
-                mutated_source, test_source, extra_files, node_ids=node_ids
+            killed_by_tests = self._is_killed(
+                files={
+                    f"{module_name}.py": mutated_source,
+                    test_file_name: test_source,
+                    **(extra_files or {}),
+                },
+                selection=_pytest_selection(node_ids, test_paths),
+                cache_key=_mutant_cache_key(
+                    mutated_source,
+                    test_source,
+                    extra_files,
+                    node_ids=node_ids,
+                ),
+            )
+            return killed_by_tests, (
+                "I test passano anche con questa mutazione: "
+                "il comportamento non e' verificato."
             )
 
-            if cache_key in self.cache:
-                self.cache_hits += 1
-                mutant_killed = self.cache[cache_key]
-            else:
-                run_kwargs: dict[str, object] = {
-                    "files": {
-                        f"{module_name}.py": mutated_source,
-                        test_file_name: test_source,
-                        **(extra_files or {}),
-                    },
-                }
+        # Ogni mutante gira in un processo e in una cartella propri.
+        with ThreadPoolExecutor(_MAX_WORKERS) as pool:
+            outcomes = list(pool.map(outcome, mutants))
 
-                if node_ids is not None:
-                    run_kwargs["extra_args"] = [
-                        "-q",
-                        "--no-header",
-                        "-p",
-                        "no:cacheprovider",
-                        *node_ids,
-                    ]
+        killed = sum(result is True for result, _ in outcomes)
+        invalid = sum(result is None for result, _ in outcomes)
+        surviving = [
+            MutantResult(mutant=mutant, killed=False, detail=detail)
+            for (mutant, _), (result, detail) in zip(
+                mutants, outcomes, strict=True
+            )
+            if result is False
+        ]
 
-                result = self.sandbox.run_pytest(**run_kwargs)
+        total = len(mutants) - invalid
 
-                # Test falliti (exit != 0) o timeout = mutante rilevato.
-                mutant_killed = not result.ok
-                self.cache[cache_key] = mutant_killed
-
-            if mutant_killed:
-                killed += 1
-            else:
-                surviving.append(
-                    MutantResult(
-                        mutant=mutant,
-                        killed=False,
-                        detail=(
-                            "I test passano anche con questa mutazione: "
-                            "il comportamento non e' verificato."
-                        ),
-                    )
-                )
-
-        total = len(mutants)
+        if total == 0:
+            return MutationReport(
+                invalid=invalid,
+                skipped_reason=(
+                    "Nessun mutante eseguibile: la sandbox non ha "
+                    "prodotto esiti leggibili."
+                ),
+            )
 
         return MutationReport(
+            invalid=invalid,
             total_mutants=total,
             killed=killed,
             survived=total - killed,
             mutation_score=round(killed / total, 3) if total else 0.0,
             surviving_mutants=surviving,
         )
+
+    def _is_killed(
+        self,
+        files: dict[str, str],
+        selection: list[str],
+        cache_key: str,
+    ) -> bool | None:
+        """Esegue i test sul mutante. None = esito non leggibile."""
+
+        if cache_key in self.cache:
+            with self._lock:
+                self.cache_hits += 1
+            return self.cache[cache_key]
+
+        options = ["-q", "--no-header", "-x", "-p", "no:cacheprovider"]
+        result = (
+            self.sandbox.run_pytest(
+                files=files, extra_args=[*options, *selection]
+            )
+            if selection
+            else self.sandbox.run_pytest(files=files)
+        )
+
+        if not (
+            result.ok
+            or result.timed_out
+            or result.exit_code in _KILLING_EXIT_CODES
+        ):
+            return None
+
+        self.cache[cache_key] = not result.ok
+        return self.cache[cache_key]

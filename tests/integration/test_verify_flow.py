@@ -200,10 +200,16 @@ class _FlakyScriptedPipeline(VerificationPipeline):
         self.boundary_runs = 0
 
     def _run_tests(
-        self, source, module_name, test_source, label, extra_files=None
+        self,
+        source,
+        module_name,
+        test_source,
+        label,
+        extra_files=None,
+        test_path="",
     ):
         run = super()._run_tests(
-            source, module_name, test_source, label, extra_files
+            source, module_name, test_source, label, extra_files, test_path
         )
 
         if label == "boundary":
@@ -308,7 +314,8 @@ def test_property_evidence_catches_bug_missed_by_unit_tests(tmp_path):
     assert evidence.baseline_tests.passed  # i test puntuali mentono
     assert evidence.property_tests is not None
     assert not evidence.property_tests.passed
-    assert result.verdict.status == "fail"
+    # La proprieta' l'ha scritta il modello: segnala, non condanna.
+    assert result.verdict.status == "warn"
     assert any("proprieta'" in r for r in result.verdict.reasons)
 
 

@@ -34,6 +34,9 @@ class TestRunEvidence(BaseModel):
     tests_collected: int = 0
     tests_failed: int = 0
     failure_summary: str = ""
+    # Valorizzato quando i test non sono proprio partiti (dipendenza
+    # assente, pytest mancante, crash): non dice nulla sul codice.
+    infra_error: str = ""
     sandbox: SandboxResult
 
 
@@ -65,6 +68,9 @@ class MutationReport(BaseModel):
     killed: int = 0
     survived: int = 0
     mutation_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    # Mutanti il cui run non ha prodotto un esito leggibile: esclusi
+    # dal punteggio, mai contati come uccisi.
+    invalid: int = 0
     surviving_mutants: list[MutantResult] = Field(default_factory=list)
     skipped_reason: str = ""
 
@@ -87,7 +93,9 @@ class EvidenceBundle(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
-VerdictStatus = Literal["pass", "warn", "fail"]
+# "error" = la verifica non e' stata possibile: non e' un giudizio sul
+# codice, e non va mai mostrata ne' come pass ne' come fail.
+VerdictStatus = Literal["pass", "warn", "fail", "error"]
 
 
 class Verdict(BaseModel):

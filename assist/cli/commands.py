@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
@@ -529,7 +530,9 @@ def verify_command(
     """
 
     from assist.core.config import ConfigLoader
+    from assist.llm.base import LLMClient, MissingApiKeyError
     from assist.llm.factory import LLMFactory
+    from assist.llm.null_client import NullLLMClient
     from assist.verification import VerificationPipeline
 
     if file is None and diff is None:
@@ -548,6 +551,7 @@ def verify_command(
         load_repo_config,
     )
     from assist.verification.telemetry import (
+        BestEffortLLM,
         CountingLLM,
         Telemetry,
     )
@@ -561,6 +565,9 @@ def verify_command(
         raise typer.BadParameter(
             f"Audience sconosciuta: {audience} (attesi: dev, non-dev)"
         )
+
+    if provider not in ("anthropic", "openai", "none", "mock"):
+        raise typer.BadParameter(f"Provider sconosciuto: {provider}")
 
     settings = ConfigLoader().load()
 
@@ -580,15 +587,23 @@ def verify_command(
 
     telemetry = Telemetry()
 
+    llm_errors: list[str] = []
+
+    def tier(name: str, on_call: Callable[[], None]) -> LLMClient:
+        try:
+            client = LLMFactory.create_tier(name, provider=provider)
+        except MissingApiKeyError as exc:
+            # Il verdetto non ha bisogno del modello: si prosegue senza.
+            if str(exc) not in llm_errors:
+                llm_errors.append(str(exc))
+            client = NullLLMClient()
+
+        return BestEffortLLM(CountingLLM(client, on_call), llm_errors)
+
     pipeline = VerificationPipeline(
-        fast_llm=CountingLLM(
-            LLMFactory.create_tier("fast", provider=provider),
-            on_call=telemetry.count_llm_fast,
-        ),
-        strong_llm=CountingLLM(
-            LLMFactory.create_tier("strong", provider=provider),
-            on_call=telemetry.count_llm_strong,
-        ),
+        fast_llm=tier("fast", telemetry.count_llm_fast),
+        strong_llm=tier("strong", telemetry.count_llm_strong),
+        generated_tests_can_fail=settings.verify.generated_tests_can_fail,
         sandbox_timeout=merged["sandbox_timeout_seconds"],
         mutation_threshold=merged["mutation_threshold"],
         max_mutants=merged["max_mutants"],
@@ -683,7 +698,13 @@ def verify_command(
         )
         typer.echo(f"Report salvato in {output_path}")
     else:
-        console.print(full_report)
+        # Non Rich: toglierebbe dal report cio' che sembra uno stile.
+        typer.echo(full_report)
+
+    for error in llm_errors:
+        typer.echo(
+            f"Modello non disponibile, solo evidenze: {error}", err=True
+        )
 
     typer.echo(stats.summary_line(), err=True)
 
@@ -741,6 +762,136 @@ def verify_command(
 
     if any_fail:
         raise typer.Exit(code=1)
+
+    if any(result.verdict.status == "error" for _, result in outputs):
+        raise typer.Exit(code=2)
+
+
+def prove_command(
+    file: Annotated[
+        str,
+        typer.Argument(help="File Python modificato"),
+    ],
+    against: Annotated[
+        str,
+        typer.Option(
+            "--against",
+            help="Versione git con cui confrontarlo",
+        ),
+    ] = "HEAD",
+    old: Annotated[
+        str | None,
+        typer.Option(
+            "--old",
+            help="Confronta con questo file invece che con git",
+        ),
+    ] = None,
+    tests: Annotated[
+        str | None,
+        typer.Option(
+            "--tests",
+            "-t",
+            help="Test da eseguire su entrambe le versioni",
+        ),
+    ] = None,
+    inputs: Annotated[
+        int,
+        typer.Option("--inputs", min=1, help="Input provati per funzione"),
+    ] = 200,
+    probes: Annotated[
+        int,
+        typer.Option(
+            "--probes",
+            min=0,
+            help=(
+                "Errori inseriti apposta per misurare se gli input "
+                "se ne accorgono (0 = salta)"
+            ),
+        ),
+    ] = 12,
+    write_test: Annotated[
+        str | None,
+        typer.Option(
+            "--write-test",
+            help="Salva le differenze trovate come test pytest",
+        ),
+    ] = None,
+    report_format: Annotated[
+        str,
+        typer.Option("--format", help="Formato: markdown | json"),
+    ] = "markdown",
+    docker: Annotated[
+        bool,
+        typer.Option("--docker", help="Esegui in un container Docker"),
+    ] = False,
+) -> None:
+    """Il refactor ha cambiato il comportamento? Esegue vecchia e nuova
+    versione sugli stessi input e mostra dove differiscono.
+
+    Non usa modelli AI. Uscita: 0 nessuna differenza trovata,
+    1 differenze, 2 confronto incompleto.
+    """
+
+    from assist.verification.behavior.git_source import GitSourceError
+    from assist.verification.behavior.prover import RefactorProver
+
+    validate_file_exists(file)
+
+    for path in (old, tests):
+        if path:
+            validate_file_exists(path)
+
+    if report_format not in ("markdown", "json"):
+        raise typer.BadParameter(f"Formato sconosciuto: {report_format}")
+
+    if write_test and Path(write_test).exists():
+        raise typer.BadParameter(f"Il file esiste gia': {write_test}")
+
+    prover = RefactorProver(
+        use_docker=docker, inputs_per_function=inputs, max_probes=probes
+    )
+
+    try:
+        proof = prover.prove(
+            Path(file),
+            against=against,
+            old_path=Path(old) if old else None,
+            tests_path=Path(tests) if tests else None,
+        )
+    except (GitSourceError, SyntaxError) as exc:
+        typer.echo(f"Confronto impossibile: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    # typer.echo: Rich interpreterebbe `[...]` come stile e lo toglierebbe.
+    typer.echo(
+        proof.report.model_dump_json(indent=2)
+        if report_format == "json"
+        else proof.markdown
+    )
+
+    if write_test and proof.regression_test:
+        Path(write_test).write_text(proof.regression_test, encoding="utf-8")
+        typer.echo(f"Test salvato in {write_test}", err=True)
+    elif write_test:
+        typer.echo("Nessuna differenza da trasformare in test.", err=True)
+
+    raise typer.Exit(code=proof.exit_code)
+
+
+def hook_verify_command() -> None:
+    """Uso interno: verifica il file appena modificato da Claude Code.
+
+    Legge l'evento da stdin. Esce con 2 solo se i test falliscono: e'
+    il codice con cui Claude Code mostra il messaggio al modello.
+    """
+
+    from assist.verification.hook_event import verify_edited_file
+
+    message = verify_edited_file(typer.get_text_stream("stdin").read())
+
+    if message:
+        typer.echo(message, err=True)
+        raise typer.Exit(code=2)
 
 
 def install_hooks_command(

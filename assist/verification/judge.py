@@ -70,6 +70,7 @@ class EvidenceJudge:
         mutation_threshold: float = 0.60,
         audience: str = "dev",
         max_input_chars: int = 24000,
+        generated_tests_can_fail: bool = False,
     ) -> None:
         """Inizializza il judge.
 
@@ -91,6 +92,7 @@ class EvidenceJudge:
         self.llm = llm
         self.mutation_threshold = mutation_threshold
         self.audience = audience
+        self.generated_tests_can_fail = generated_tests_can_fail
         self.max_input_chars = max_input_chars
 
     def judge(
@@ -130,6 +132,14 @@ class EvidenceJudge:
             )
             return "fail", reasons
 
+        if evidence.baseline_tests and evidence.baseline_tests.infra_error:
+            reasons.append(
+                "Verifica non eseguita: i test non sono partiti in "
+                f"sandbox ({evidence.baseline_tests.infra_error}). "
+                "Non dice nulla sulla correttezza del codice."
+            )
+            return "error", reasons
+
         if evidence.baseline_tests and not evidence.baseline_tests.passed:
             reasons.append(
                 "I test esistenti falliscono in sandbox "
@@ -137,22 +147,32 @@ class EvidenceJudge:
             )
             return "fail", reasons
 
+        # I test generati sono scritti da un LLM: un loro fallimento
+        # puo' indicare un bug oppure un'aspettativa sbagliata. Farne un
+        # "fail" ridarebbe al modello il voto sul verdetto.
+        generated: list[str] = []
+
         if evidence.boundary_tests and not evidence.boundary_tests.passed:
-            reasons.append(
-                "I test sui boundary generati falliscono: il codice non "
-                "gestisce correttamente i casi limite "
-                f"({evidence.boundary_tests.tests_failed} falliti)."
+            generated.append(
+                f"{evidence.boundary_tests.tests_failed} test sui casi "
+                "limite scritti dal modello non passano"
             )
-            return "fail", reasons
 
         if evidence.property_tests and not evidence.property_tests.passed:
-            reasons.append(
-                "Le proprieta' del codice sono violate: Hypothesis ha "
-                "trovato controesempi concreti "
-                f"({evidence.property_tests.tests_failed} proprieta' "
-                "falsificate)."
+            generated.append(
+                "Hypothesis ha trovato controesempi per "
+                f"{evidence.property_tests.tests_failed} proprieta' "
+                "ipotizzate dal modello"
             )
-            return "fail", reasons
+
+        if generated:
+            reasons.append(
+                f"Possibile bug: {'; '.join(generated)}. Controlla se e' "
+                "sbagliato il codice o l'aspettativa del test."
+            )
+            return (
+                "fail" if self.generated_tests_can_fail else "warn"
+            ), reasons
 
         mutation = evidence.mutation
 
@@ -258,6 +278,10 @@ class EvidenceJudge:
             ("Proprieta' (Hypothesis)", evidence.property_tests),
         ):
             if run is None:
+                continue
+
+            if run.infra_error:
+                parts.append(f"- {label}: NON ESEGUITI ({run.infra_error})")
                 continue
 
             outcome = "PASSATI" if run.passed else "FALLITI"

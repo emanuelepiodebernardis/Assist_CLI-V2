@@ -1,4 +1,4 @@
-# CI: esegue l'intera suite pytest a ogni push e PR.
+# CI: suite completa e installazione pulita, su Linux e Windows.
 # Il badge nel README punta a questo workflow.
 name: tests
 
@@ -8,43 +8,71 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   pytest:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.13"]
+    runs-on: ${{ matrix.os }}
+    env:
+      ASSIST_TS_TEMPLATE: ${{ github.workspace }}/.ts_template
     steps:
       - uses: actions/checkout@v5
 
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python }}
 
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
 
       - name: Installa dipendenze Python
-        run: |
-          pip install -e .
-          pip install pytest pytest-cov coverage hypothesis \
-            anthropic python-dotenv pyyaml ruff
+        run: pip install -e ".[dev]"
 
       - name: Prepara template TypeScript (vitest + fast-check)
         run: |
-          mkdir -p /tmp/ts_template
-          cd /tmp/ts_template
-          npm init -y > /dev/null
-          npm install vitest fast-check typescript \
-            --no-audit --no-fund
+          mkdir .ts_template
+          cd .ts_template
+          npm init -y
+          npm install vitest fast-check typescript --no-audit --no-fund
 
       - name: Lint (moduli di produzione)
-        run: |
-          python -m ruff check assist/verification assist/cli \
-            assist/llm assist/utils assist/schemas
+        run: >-
+          python -m ruff check assist/verification assist/cli
+          assist/llm assist/utils assist/schemas
 
       - name: Test
-        run: python -m pytest tests/ -q
-        env:
-          ASSIST_TS_TEMPLATE: /tmp/ts_template
+        run: python -m pytest tests/ -q -n 4
 
-      - name: Benchmark (solo validazione strutturale)
-        run: python -m pytest tests/unit/verification/test_benchmark.py -q
+  # Il pacchetto costruito deve funzionare da solo, fuori dal repository.
+  package:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Installa il wheel e verifica un file esterno
+        run: |
+          pip wheel . --no-deps -w dist
+          pip install dist/*.whl
+          mkdir ../outside
+          cd ../outside
+          echo "def double(n: int) -> int: return n * 2" > old.py
+          echo "def double(n: int) -> int: return n + n" > new.py
+          assist prove new.py --old old.py
+          python -c "from assist.core.registry import Registry; Registry()"

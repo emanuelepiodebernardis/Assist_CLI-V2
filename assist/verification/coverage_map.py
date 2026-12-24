@@ -57,9 +57,10 @@ _ret = pytest.main([
     "--no-header",
     "-p",
     "no:cacheprovider",
-    "--cov=" + {module_name!r},
+    "--cov=" + {import_name!r},
     "--cov-context=test",
     "--cov-report=json:_assist_cov.json",
+    *{test_paths!r},
 ])
 
 try:
@@ -91,13 +92,19 @@ class CoverageMap:
         self,
         line_tests: dict[int, set[str]] | None = None,
         available: bool = False,
+        import_lines: set[int] | None = None,
     ) -> None:
         self.line_tests: dict[int, set[str]] = line_tests or {}
+        self.import_lines: set[int] = import_lines or set()
         self.available = available
 
     def tests_for_line(self, lineno: int) -> set[str]:
         """Ritorna i test id che coprono `lineno` (vuoto se nessuno)."""
         return set(self.line_tests.get(lineno, set()))
+
+    def runs_at_import(self, lineno: int) -> bool:
+        """True se la riga viene eseguita al caricamento del modulo."""
+        return lineno in self.import_lines
 
     def all_tests(self) -> set[str]:
         """Ritorna l'unione di tutti i test id presenti nella mappa."""
@@ -118,7 +125,7 @@ def _normalize_context(context_id: str) -> str:
 
     if not context_id or "::" not in context_id:
         return ""
-    return context_id.split("|", 1)[0]
+    return context_id.rsplit("|", 1)[0]
 
 
 def build_coverage_map(
@@ -128,6 +135,7 @@ def build_coverage_map(
     test_file_name: str,
     sandbox: SandboxRunner,
     extra_files: dict[str, str] | None = None,
+    test_paths: list[str] | None = None,
 ) -> CoverageMap:
     """Costruisce la mappa di copertura per-test eseguendo la suite
     una sola volta in sandbox con `coverage` a contesti dinamici.
@@ -142,7 +150,8 @@ def build_coverage_map(
     driver_source = _DRIVER_SOURCE_TEMPLATE.format(
         mark_start=_MARK_START,
         mark_end=_MARK_END,
-        module_name=module_name,
+        import_name=module_name.replace("/", ".").removesuffix(".__init__"),
+        test_paths=test_paths or [test_file_name],
     )
 
     files: dict[str, str] = {
@@ -172,17 +181,25 @@ def build_coverage_map(
 
     try:
         data = json.loads(payload)
-        file_data = data["files"][f"{module_name}.py"]
+        by_path = {
+            name.replace("\\", "/"): info
+            for name, info in data["files"].items()
+        }
+        file_data = by_path[f"{module_name}.py"]
         contexts: dict[str, list[str]] = file_data["contexts"]
     except (json.JSONDecodeError, KeyError, TypeError):
         return CoverageMap(available=False)
 
     line_tests: dict[int, set[str]] = {}
+    import_lines: set[int] = set()
     for lineno_str, context_ids in contexts.items():
         try:
             lineno = int(lineno_str)
         except (TypeError, ValueError):
             continue
+
+        if "" in context_ids:
+            import_lines.add(lineno)
 
         tests = {_normalize_context(c) for c in context_ids}
         tests.discard("")
@@ -190,4 +207,8 @@ def build_coverage_map(
         if tests:
             line_tests[lineno] = tests
 
-    return CoverageMap(line_tests=line_tests, available=True)
+    return CoverageMap(
+        line_tests=line_tests,
+        available=True,
+        import_lines=import_lines,
+    )

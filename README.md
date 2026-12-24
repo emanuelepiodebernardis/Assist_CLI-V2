@@ -4,6 +4,21 @@
 
 AI code is 99% right. The 1% ships to production.
 
+**Did that refactor change behaviour?** `assist prove` runs the old and the new
+version on the same inputs and shows you where they differ — no LLM, no API
+key, no tests required:
+
+```console
+$ assist prove shop.py          # working copy vs git HEAD
+
+### `discount`
+discount(Order(total=500, vip=True))
+  prima: restituisce 50.0
+  dopo:  restituisce 0.0
+```
+
+[More about `prove`](#prove-a-refactor) · reports are in Italian for now.
+
 Proof Engine is the verification layer for AI-generated code: deterministic
 evidence instead of another LLM opinion. It runs your code in a sandbox,
 mutates it, and checks whether your tests actually catch the mutations. The
@@ -22,6 +37,37 @@ below.
 
 ---
 
+## Prove a refactor
+
+```bash
+assist prove app/pricing.py                       # against git HEAD
+assist prove app/pricing.py --against main
+assist prove new.py --old old.py
+assist prove app/pricing.py --write-test tests/test_pricing_regression.py
+```
+
+What it does:
+
+1. finds the functions whose code changed, plus the ones that use them;
+2. builds deterministic inputs from type hints and from the constants in both
+   versions (threshold, threshold ± 1); without type hints it tries common types;
+3. runs both versions in the sandbox and compares return values, exceptions,
+   mutated arguments, object state and printed text;
+4. shrinks each difference to a small input, and can write it as a pytest test;
+5. plants errors on purpose in the old code and tells you how many of them the
+   same inputs notice — so "no difference" comes with a measure of its weight;
+6. runs your existing tests on both versions.
+
+Exit codes: `0` no difference found, `1` different, `2` incomplete comparison.
+
+**"No difference found" is not a proof of equivalence.** It covers the inputs
+that were tried. Functions it cannot compare (async, unknown parameter types,
+disk/network/process access, results that change on every run) are listed with
+the reason, never silently counted as fine. Known limits, method and measured
+results: [`docs/prove.md`](docs/prove.md).
+
+---
+
 ## Bring your own model (or none at all)
 
 The verdict engine is deterministic — the LLM never decides pass/fail.
@@ -30,7 +76,7 @@ That means Proof Engine is **model-agnostic**:
 - `--provider anthropic` — Anthropic API (default)
 - `--provider openai` — any OpenAI-compatible endpoint: OpenAI, **Ollama**,
   LM Studio, vLLM, Groq, Mistral, DeepSeek, OpenRouter... configure
-  `llm.base_url` in `config/settings.yaml` (e.g. `http://localhost:11434/v1`)
+  `llm.base_url` in `config/settings.yaml` in your working directory (e.g. `http://localhost:11434/v1`)
 - `--provider none` — **evidence-only mode**: no LLM calls at all. Sandbox
   execution + mutation testing + coverage still produce a full verdict with
   exit codes. No API key, no cost, works offline.
@@ -38,7 +84,9 @@ That means Proof Engine is **model-agnostic**:
   tool itself
 
 Model quality only affects the optional extras (generated boundary/property
-tests, explanations, proposed fixes) — never the verdict.
+tests, explanations, proposed fixes). A failing test written by the model can
+raise a `warn`, never a `fail`: the test itself may be wrong. Set
+`verify.generated_tests_can_fail: true` to restore the pre-6.0 behaviour.
 
 ### Real-world benchmark (v5.2)
 
@@ -85,16 +133,20 @@ tends to write it.
 
 | Metric | Value |
 | --- | --- |
-| Cases | 8 |
+| Cases | 20 |
 | Detection rate (bug caught by mutation testing) | **100%** |
 | Average mutation score of the AI-style tests | **44%** |
 
-Detection rate 100% means: on every one of the 8 cases, mutation testing
+Detection rate 100% means: on every one of the 20 cases, mutation testing
 produced a surviving mutant that points at the exact bug line, even though
 the existing test suite was green. Average mutation score 44% means: your
 green tests, on average, prove less than half of what you think they do —
 mutation testing kills a mutant on a given line only if a test actually
 exercises the boundary that line represents.
+
+What this does *not* measure: how often the engine complains about correct
+code. The corpus was also written for this project, so treat it as a
+regression check, not as an independent benchmark.
 
 Full per-case table (verdict, mutation score, detection, duration) is in
 [`benchmark/results.md`](benchmark/results.md). Reproduce it locally:
@@ -113,10 +165,13 @@ calls, only deterministic evidence (existing tests + AST mutation testing).
 ### Install
 
 ```bash
-git clone https://github.com/emanuelepiodebernardis/Assist_CLI.git
-cd Assist_CLI
-pip install -e . pytest anthropic python-dotenv pyyaml
+git clone https://github.com/emanuelepiodebernardis/Assist_CLI-V2.git
+cd Assist_CLI-V2
+pip install .
 ```
+
+Works on Linux and Windows. If the code you verify imports third-party
+libraries, install Assist CLI in the same environment as your project.
 
 Set the API key (needed for boundary-test generation and the verdict
 explanation, both LLM-assisted steps — the verdict itself is not):
@@ -137,12 +192,13 @@ assist verify myfile.py
 
 With no `--tests` flag, `assist verify` auto-discovers the test file using
 pytest conventions (`TestDiscovery`, walking up to the project root). If
-`myfile.py` imports local modules, those are copied into the sandbox
-automatically (`DependencyCollector`) so multi-file projects work without
-extra flags.
+`myfile.py` belongs to a package, the whole package is copied into the sandbox
+with its real layout, together with `conftest.py` and test helpers, so
+relative and absolute imports work (including `src/` projects).
 
-Exit code is CI-friendly: `0` unless the overall verdict is `fail`, so
-`assist verify` can gate a pipeline step directly.
+Exit codes: `0` for `pass` and `warn`, `1` for `fail`, `2` when the tests could
+not run at all (for example a missing library): that says nothing about your
+code, so it is not reported as a failure.
 
 ### More examples
 
@@ -194,8 +250,8 @@ The pipeline (`assist/verification/pipeline.py`) runs in eight steps:
 ```
 1. Syntax check              ast.parse - fail fast on invalid Python
 2. Semantic analysis         reuses the existing SemanticAnalyzer
-3. Local dependencies        DependencyCollector copies local imports
-                              into the sandbox for multi-file targets
+3. Project layout            the package, conftest and helpers are
+                              copied into the sandbox as they are
 4. Test discovery            auto-finds the test file if --tests is
                               not passed (pytest conventions)
 5. Baseline tests in sandbox isolated-process run, timeout, JUnit XML
@@ -242,7 +298,7 @@ human reviewer would look for by hand, produced mechanically and
 consistently on every run.
 
 The benchmark numbers above are the concrete version of this argument: on
-all 8 cases the existing "AI-style" tests were green, and an LLM reviewer
+all 20 cases the existing "AI-style" tests were green, and an LLM reviewer
 skimming the diff has no structural reason to notice the bug. Mutation
 testing found it every time, because it does not read the code for
 plausibility — it checks whether the tests would actually fail if the
@@ -288,6 +344,7 @@ code were wrong.
 | Command | Purpose |
 | --- | --- |
 | `assist verify <file>` | Evidence-based verification (Proof Engine) |
+| `assist prove <file>` | Compare behaviour before and after a change |
 | `assist install-hooks` | Install pre-commit and/or Claude Code hooks |
 | `assist review <file>` | Technical review with concrete fixes |
 | `assist generate <file>` | Generate Python code from a text specification |
@@ -304,7 +361,7 @@ code were wrong.
 | `<file>` (arg) | path | File to verify (omit if using `--diff`) |
 | `--tests`, `-t` | path | Baseline test file (auto-discovery if omitted) |
 | `--diff` | git range | Verify touched files, mutate only changed lines |
-| `--provider` | `anthropic` \| `mock` | LLM provider |
+| `--provider` | `anthropic` \| `openai` \| `none` \| `mock` | LLM provider |
 | `--format` | `markdown` \| `pr-comment` | Report format |
 | `--audience` | `dev` \| `non-dev` | Jargon-free explanations for non-devs |
 | `--output`, `-o` | path | Save the report to a file |
@@ -332,8 +389,8 @@ assist repo .                                     # repository-level overview
 ```
 
 All accept `--format terminal|markdown|json` and `--output <path>`. Every
-output carries a quality score (0.0-1.0) from a deterministic rubric, a
-verification table, and the self-correction iteration count that produced
+output carries a quality score (0.0-1.0) computed from the model's own
+self-check, a verification table, and the self-correction iteration count that produced
 it. These agents are opinion-producing (they read code and write prose or
 new code); `verify` is evidence-producing. Use `review`/`explain`/`repo`
 to understand and discuss code, use `verify` to decide whether it ships.
@@ -357,6 +414,7 @@ review — executing changes stays a human decision).
 assist-cli/
 ├── assist/
 │   ├── cli/                  # Typer commands and entry point
+│   ├── config/               # registry.yaml (routing), settings.yaml
 │   ├── core/                 # Orchestrator, registry, verifier, analyzers
 │   ├── agents/                # 7 legacy agents (one per task)
 │   ├── llm/                   # LLM client factory and adapters (fast/strong)
@@ -366,19 +424,16 @@ assist-cli/
 │   └── verification/              # Proof Engine: sandbox, mutation, judge,
 │                                    fix loop, certificate, hooks, telemetry
 ├── benchmark/
-│   ├── corpus/                # 8 realistic-bug cases with AI-style tests
+│   ├── corpus/                # 20 realistic-bug cases with AI-style tests
 │   ├── run_benchmark.py
 │   └── results.md
-├── config/
-│   ├── registry.yaml          # Command -> agent + skills mapping
-│   └── settings.yaml          # Models (fast/strong), thresholds
 ├── docs/
 │   ├── SKILL_FORMAT.md
 │   ├── hooks.md
 │   ├── github-action.md
 │   └── saas-architecture.md   # Phase 3 SaaS design
 ├── .github/workflows/assist-verify.yml
-├── tests/                     # 294 tests, unit + integration
+├── tests/                     # Unit + integration
 ├── ROADMAP.md
 └── README.md
 ```
@@ -386,19 +441,22 @@ assist-cli/
 ## Testing
 
 ```bash
-pytest
+pip install -e ".[dev]"
+pytest -n 4
 ```
 
-406 tests, no flaky tests, no API calls required (mock LLM clients and a
-`MockLLMClient` for the benchmark). Run with coverage: `pytest --cov=assist`.
+No API calls required (mock LLM clients). TypeScript tests are skipped unless
+the vitest template is installed. Run with coverage: `pytest --cov=assist`.
 
 ## Roadmap and further reading
 
 - [`ROADMAP.md`](ROADMAP.md) — phased plan from Assist CLI to Proof Engine
+- [`docs/prove.md`](docs/prove.md) — how `prove` works, limits, results
 - [`docs/hooks.md`](docs/hooks.md) — pre-commit and Claude Code hooks
 - [`docs/github-action.md`](docs/github-action.md) — PR verification workflow
 - [`docs/saas-architecture.md`](docs/saas-architecture.md) — Phase 3 SaaS design
 - [`docs/typescript.md`](docs/typescript.md) — TypeScript verification
+- [`docs/ricerca/`](docs/ricerca/evoluzione-e-concorrenti.md) — research on similar tools (Italian)
 - [`SECURITY.md`](SECURITY.md) — sandbox isolation model (process /
   Docker / TS) and what the LLM sees
 - [`TECH_DEBT.md`](TECH_DEBT.md) — known limitations, severity, workarounds

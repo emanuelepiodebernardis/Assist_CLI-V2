@@ -22,10 +22,7 @@ class LLMFactory:
         if provider == "anthropic":
             settings = ConfigLoader().load()
 
-            return AnthropicClient(
-                model=settings.model,
-                temperature=settings.temperature,
-            )
+            return AnthropicClient(model=settings.model)
 
         raise ValueError(
             f"Unknown provider: {provider}"
@@ -80,10 +77,7 @@ class LLMFactory:
                 else settings.models.strong
             )
 
-            return AnthropicClient(
-                model=model,
-                temperature=settings.temperature,
-            )
+            return AnthropicClient(model=model)
 
         raise ValueError(
             f"Unknown provider: {provider}"

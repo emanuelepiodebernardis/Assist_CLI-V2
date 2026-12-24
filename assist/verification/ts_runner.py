@@ -22,11 +22,13 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
 
 from assist.verification.evidence import SandboxResult, TestRunEvidence
+from assist.verification.sandbox_env import sandbox_env
 
 DEFAULT_TS_TIMEOUT_SECONDS = 60
 
@@ -125,6 +127,19 @@ def _extract_json_report(stdout: str) -> dict:
     return {}
 
 
+def _link_directory(source: Path, link: Path) -> None:
+    """Collega `source` in `link`. Su Windows usa una junction: i
+    symlink richiedono privilegi di amministratore."""
+
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(source), str(link))
+        return
+
+    os.symlink(source, link, target_is_directory=True)
+
+
 class TsSandboxRunner:
     """Esegue test vitest in una sandbox Node temporanea usa-e-getta."""
 
@@ -164,10 +179,9 @@ class TsSandboxRunner:
 
         try:
             try:
-                os.symlink(
+                _link_directory(
                     template / "node_modules",
                     workdir / "node_modules",
-                    target_is_directory=True,
                 )
             except OSError as exc:
                 return (
@@ -196,23 +210,40 @@ class TsSandboxRunner:
             shutil.rmtree(workdir, ignore_errors=True)
 
     def _run_vitest(self, workdir: Path) -> tuple[SandboxResult, dict]:
-        """Lancia `npx vitest run --reporter=json` in `workdir`."""
+        """Lancia `vitest run --reporter=json` in `workdir`."""
 
         self.runs += 1
         start = time.monotonic()
-        cmd = ["npx", "vitest", "run", "--reporter=json"]
+        report_file = workdir / "_assist_report.json"
+        # Diretto con node: npx su Windows e' uno script .cmd e cerca
+        # aggiornamenti in rete a ogni avvio.
+        cmd = [
+            shutil.which("node") or "node",
+            str(workdir / "node_modules" / "vitest" / "vitest.mjs"),
+            "run",
+            "--reporter=json",
+            f"--outputFile={report_file}",
+        ]
 
         try:
             completed = subprocess.run(
                 cmd,
                 cwd=workdir,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=self.timeout_seconds,
-                env={"PATH": os.environ.get("PATH", "")},
+                env=sandbox_env(workdir),
             )
             duration = time.monotonic() - start
-            report = _extract_json_report(completed.stdout)
+            # Le versioni recenti di vitest scrivono il JSON solo su file.
+            report = _extract_json_report(
+                report_file.read_text(encoding="utf-8")
+                if report_file.is_file()
+                else completed.stdout
+            )
             success = bool(report.get("success")) if report else False
 
             result = SandboxResult(
@@ -247,7 +278,7 @@ class TsSandboxRunner:
             duration = time.monotonic() - start
             result = SandboxResult(
                 exit_code=-1,
-                stderr=f"Esecuzione di 'npx vitest' fallita: {exc}",
+                stderr=f"Esecuzione di vitest fallita: {exc}",
                 duration_seconds=round(duration, 3),
                 timed_out=False,
             )

@@ -88,6 +88,7 @@ class ValidatedFixLoop:
         failure_summary: str,
         extra_files: dict[str, str] | None = None,
         initial_fix: str = "",
+        test_path: str = "test_target.py",
     ) -> FixLoopResult:
         """Esegue il ciclo di fix e ritorna il primo candidato che
         supera i test in sandbox, oppure un esito fallito dopo
@@ -142,9 +143,16 @@ class ValidatedFixLoop:
             result = self.sandbox.run_pytest(
                 files={
                     f"{module_name}.py": code,
-                    "test_target.py": test_source,
+                    test_path: test_source,
                     **files_extra,
                 },
+                extra_args=[
+                    "-q",
+                    "--no-header",
+                    "-p",
+                    "no:cacheprovider",
+                    test_path,
+                ],
             )
 
             if result.ok:

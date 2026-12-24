@@ -75,12 +75,12 @@ I parametri della pipeline (soglia di mutation score, timeout della
 sandbox, numero massimo di mutanti, generazione dei test boundary,
 ecc.) sono configurabili per singolo repository tramite un file
 `.assist.yaml` nella root del progetto, che sovrascrive i default di
-`config/settings.yaml`. Consulta la documentazione di configurazione
+`assist/config/settings.yaml`. Consulta la documentazione di configurazione
 del progetto per l'elenco completo delle chiavi disponibili.
 
 ## Costi attesi
 
-La pipeline usa due tier di modelli (vedi `config/settings.yaml`,
+La pipeline usa due tier di modelli (vedi `assist/config/settings.yaml`,
 sezione `models`):
 
 - **fast** (es. `claude-haiku-4-5`): usato in alto volume per

@@ -15,10 +15,15 @@ o da Claude Code.
 
 import json
 import stat
+import sys
 from pathlib import Path
 from typing import Any
 
 _HOOK_MARKER = "# assist-cli hook"
+
+# Lo stesso Python in cui e' installato Assist CLI: quello nel PATH di
+# git puo' essere un altro.
+_PYTHON = Path(sys.executable).as_posix()
 
 PRE_COMMIT_SCRIPT: str = f"""#!/bin/sh
 {_HOOK_MARKER}
@@ -30,20 +35,20 @@ PRE_COMMIT_SCRIPT: str = f"""#!/bin/sh
 
 # Raccoglie i file .py aggiunti/modificati/rinominati che sono in
 # staging (indice Git), non l'intero albero di lavoro.
-files=$(git diff --cached --name-only --diff-filter=ACM -- '*.py')
-
-# Nessun file Python staged: non c'e' nulla da verificare.
-if [ -z "$files" ]; then
-    exit 0
-fi
-
-# Verifica ogni file uno per uno: al primo fallimento il commit
-# viene interrotto (exit 1 propagato).
-for file in $files; do
-    python -m assist.cli.main verify "$file" || exit 1
-done
-
-exit 0
+#
+# --provider none: un commit non deve costare chiamate a un modello.
+# Exit 1 = test falliti, il commit si ferma. Exit 2 = verifica non
+# possibile (es. dipendenza assente): si avvisa senza bloccare.
+git diff --cached --name-only --diff-filter=ACM -- '*.py' | {{
+    blocked=0
+    while IFS= read -r file; do
+        "{_PYTHON}" -m assist.cli.main verify "$file" --provider none </dev/null
+        if [ $? -eq 1 ]; then
+            blocked=1
+        fi
+    done
+    exit $blocked
+}}
 """
 
 CLAUDE_CODE_HOOK_SETTINGS: dict[str, Any] = {
@@ -54,10 +59,7 @@ CLAUDE_CODE_HOOK_SETTINGS: dict[str, Any] = {
                 "hooks": [
                     {
                         "type": "command",
-                        "command": (
-                            'python -m assist.cli.main verify '
-                            '"$CLAUDE_FILE_PATHS" --format markdown'
-                        ),
+                        "command": "python -m assist.cli.main hook-verify",
                     }
                 ],
             }
@@ -155,6 +157,17 @@ def _merge_claude_code_settings(
 
     new_entry = CLAUDE_CODE_HOOK_SETTINGS["hooks"]["PostToolUse"][0]
     new_command = new_entry["hooks"][0]["command"]
+
+    # Le versioni fino alla 5.2 usavano una variabile d'ambiente che
+    # Claude Code non imposta: quell'hook non ha mai verificato nulla.
+    post_tool_use = [
+        entry
+        for entry in post_tool_use
+        if not any(
+            "$CLAUDE_FILE_PATHS" in hook.get("command", "")
+            for hook in entry.get("hooks", [])
+        )
+    ]
 
     if not _hook_already_present(post_tool_use, new_command):
         post_tool_use.append(json.loads(json.dumps(new_entry)))

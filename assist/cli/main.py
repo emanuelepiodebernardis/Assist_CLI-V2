@@ -25,7 +25,9 @@ from assist.cli.commands import (  # noqa: E402
     diff_command,
     explain_command,
     generate_command,
+    hook_verify_command,
     install_hooks_command,
+    prove_command,
     refactor_command,
     repo_command,
     review_command,
@@ -45,7 +47,9 @@ app.command(name="explain")(explain_command)
 app.command(name="test")(test_command)
 app.command(name="diff")(diff_command)
 app.command(name="repo")(repo_command)
+app.command(name="prove")(prove_command)
 app.command(name="verify")(verify_command)
+app.command(name="hook-verify", hidden=True)(hook_verify_command)
 app.command(name="install-hooks")(install_hooks_command)
 
 

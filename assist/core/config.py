@@ -30,8 +30,8 @@ class ModelsConfig(BaseModel):
     - strong: judge finale e scrittura fix. Costoso, basso volume.
     """
 
-    fast: str = "claude-haiku-4-5"
-    strong: str = "claude-sonnet-4-6"
+    fast: str = "claude-haiku-5-5"
+    strong: str = "claude-sonnet-5-6"
 
 
 class VerifyConfig(BaseModel):
@@ -42,6 +42,9 @@ class VerifyConfig(BaseModel):
     max_mutants: int = Field(default=40, ge=1)
     generate_boundary_tests: bool = True
     use_docker: bool = False
+    # Se True, un test scritto dal modello che fallisce produce "fail"
+    # invece di "warn" (il modello torna a pesare sul verdetto).
+    generated_tests_can_fail: bool = False
 
 
 class QualityConfig(BaseModel):
@@ -60,7 +63,7 @@ class LoggingConfig(BaseModel):
 
 
 class Settings(BaseModel):
-    model: str = "claude-sonnet-4-6"
+    model: str = "claude-sonnet-5-6"
     temperature: float = Field(default=0.2, ge=0.0, le=1.0)
     max_input_tokens: int = Field(default=4000, ge=1)
     output_mode: str = "concise"
@@ -74,6 +77,7 @@ class Settings(BaseModel):
 
 
 _DEFAULT_CONFIG_PATH = "config/settings.yaml"
+_PACKAGED_CONFIG = Path(__file__).resolve().parents[1] / "config" / "settings.yaml"
 
 
 class ConfigLoader:
@@ -89,7 +93,7 @@ class ConfigLoader:
 
         Ordine di risoluzione per il path di default:
         1. `config/settings.yaml` relativo alla directory corrente;
-        2. `config/settings.yaml` relativo alla root del package
+        2. `assist/config/settings.yaml` incluso nel package
            (permette di eseguire `assist` da qualunque directory);
         3. default Pydantic di `Settings`.
 
@@ -99,11 +103,8 @@ class ConfigLoader:
         path = self.config_path
 
         if not path.exists() and self._is_default:
-            package_root = Path(__file__).resolve().parents[2]
-            fallback = package_root / _DEFAULT_CONFIG_PATH
-
-            if fallback.exists():
-                path = fallback
+            if _PACKAGED_CONFIG.exists():
+                path = _PACKAGED_CONFIG
             else:
                 return Settings()
 

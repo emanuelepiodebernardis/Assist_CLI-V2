@@ -13,7 +13,7 @@ class Registry:
     def __init__(self) -> None:
 
         registry_path = (
-            Path(__file__).resolve().parents[2]
+            Path(__file__).resolve().parents[1]
             / "config"
             / "registry.yaml"
         )

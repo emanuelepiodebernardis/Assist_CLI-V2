@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
+from anthropic import AnthropicError
 from pydantic import BaseModel, Field
 
 from assist.llm.base import LLMClient
@@ -112,3 +113,23 @@ class CountingLLM(LLMClient):
         result = self.inner.complete(prompt, system=system)
         self.on_call()
         return result
+
+
+class BestEffortLLM(LLMClient):
+    """Rende facoltativo il modello: un suo errore viene annotato in
+    ``errors`` e la verifica prosegue con le sole evidenze."""
+
+    def __init__(self, inner: LLMClient, errors: list[str]) -> None:
+        self.inner = inner
+        self.errors = errors
+
+    def complete(self, prompt: str, system: str = "") -> str:
+        try:
+            return self.inner.complete(prompt, system=system)
+        except (RuntimeError, OSError, AnthropicError) as exc:
+            message = str(exc) or type(exc).__name__
+
+            if message not in self.errors:
+                self.errors.append(message)
+
+            return ""

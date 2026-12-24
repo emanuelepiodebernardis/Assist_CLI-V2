@@ -40,7 +40,7 @@ def safe_read_text(file_path: str | Path) -> str:
 
     for bom, encoding in _BOMS:
         if raw.startswith(bom):
-            return raw.decode(encoding, errors="replace")
+            return _normalize_newlines(raw.decode(encoding, errors="replace"))
 
     if b"\x00" in raw:
         raise BinaryFileError(
@@ -48,7 +48,14 @@ def safe_read_text(file_path: str | Path) -> str:
         )
 
     try:
-        return raw.decode("utf-8")
+        return _normalize_newlines(raw.decode("utf-8"))
     except UnicodeDecodeError:
         # Windows-1252 decodifica qualunque byte: mai un crash.
-        return raw.decode("cp1252", errors="replace")
+        return _normalize_newlines(raw.decode("cp1252", errors="replace"))
+
+
+def _normalize_newlines(text: str) -> str:
+    """Come `Path.read_text`: senza, un file con a capo Windows si
+    ritroverebbe `\\r\\r\\n` una volta riscritto nella sandbox."""
+
+    return text.replace("\r\n", "\n").replace("\r", "\n")

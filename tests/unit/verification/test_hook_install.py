@@ -78,7 +78,7 @@ def test_install_claude_code_hook_creates_settings(
     hooks = post_tool_use[0]["hooks"]
     assert len(hooks) == 1
     assert hooks[0]["type"] == "command"
-    assert "assist.cli.main verify" in hooks[0]["command"]
+    assert "assist.cli.main hook-verify" in hooks[0]["command"]
 
 
 def test_install_claude_code_hook_merges_existing_keys(

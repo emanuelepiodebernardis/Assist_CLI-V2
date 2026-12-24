@@ -56,7 +56,7 @@ install_pre_commit(".")        # scrive .git/hooks/pre-commit
 install_claude_code_hook(".")  # scrive/aggiorna .claude/settings.json
 ```
 
-oppure, quando sarà disponibile il comando CLI dedicato:
+oppure con il comando dedicato:
 
 ```bash
 assist install-hooks --pre-commit --claude-code
@@ -83,10 +83,15 @@ conservate, e l'hook non viene duplicato se richiamato più volte.
   file non è escluso via `.assist.yaml` (vedi
   `assist/verification/repo_config.py`). Un verdetto `warn` non
   blocca il commit.
-- **Claude Code**: il verdetto viene mostrato come report, ma non
-  impedisce a Claude Code di continuare la sessione: è un segnale
-  immediato per l'utente e per il modello, non un blocco rigido come
-  il pre-commit.
+- **Claude Code**: l'hook legge da stdin il file appena modificato e,
+  solo se i test falliscono, mostra il report al modello (uscita 2).
+  La modifica resta: è un segnale, non un blocco.
+- Entrambi lavorano senza modelli AI (`--provider none`). Se i test non
+  si possono eseguire, il pre-commit avvisa ma non blocca.
+
+Gli hook Claude Code installati con le versioni fino alla 5.2 non
+funzionavano (usavano una variabile che Claude Code non imposta):
+rilancia `assist install-hooks --claude-code` per sostituirli.
 
 ## Nota per gli utenti Cursor
 

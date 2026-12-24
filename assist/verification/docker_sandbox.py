@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from assist.verification.evidence import SandboxResult
-from assist.verification.sandbox import SandboxRunner
+from assist.verification.sandbox import SandboxRunner, _read_output
 
 DEFAULT_TIMEOUT_SECONDS = 30
 DEFAULT_IMAGE = "python:3.11-slim"
@@ -112,7 +112,7 @@ class DockerSandboxRunner:
         if collect_report:
             pytest_cmd = f"{pytest_cmd} --junit-xml=/out/{JUNIT_XML_FILENAME}"
 
-        shell_cmd = f"cp -r /work/* /tmp/ && {pytest_cmd}"
+        shell_cmd = f"cp -r /work/. /tmp/ && {pytest_cmd}"
 
         try:
             for name, content in files.items():
@@ -137,13 +137,24 @@ class DockerSandboxRunner:
         self,
         files: dict[str, str],
         entry: str,
+        output_name: str | None = None,
+        output_out: list[str] | None = None,
     ) -> SandboxResult:
-        """Esegue un singolo script Python dentro un container Docker."""
+        """Esegue un singolo script Python dentro un container Docker.
+
+        `output_name`/`output_out`: come `SandboxRunner.run_script`.
+        """
 
         workdir = Path(tempfile.mkdtemp(prefix="assist_docker_sandbox_"))
         outdir = Path(tempfile.mkdtemp(prefix="assist_docker_sandbox_out_"))
 
-        shell_cmd = f"cp -r /work/* /tmp/ && python /tmp/{entry}"
+        shell_cmd = f"cp -r /work/. /tmp/ && python /tmp/{entry}"
+
+        if output_name is not None:
+            shell_cmd += (
+                f"; code=$?; cp /tmp/{output_name} /out/ 2>/dev/null; "
+                "exit $code"
+            )
 
         try:
             for name, content in files.items():
@@ -154,6 +165,8 @@ class DockerSandboxRunner:
             cmd = self._docker_cmd(workdir, outdir, shell_cmd)
             return self._run(cmd)
         finally:
+            if output_name is not None and output_out is not None:
+                output_out.append(_read_output(outdir / output_name))
             shutil.rmtree(workdir, ignore_errors=True)
             shutil.rmtree(outdir, ignore_errors=True)
 

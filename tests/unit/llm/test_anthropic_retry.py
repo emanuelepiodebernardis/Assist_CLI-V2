@@ -17,6 +17,7 @@ import pytest
 
 import assist.llm.anthropic_client as anthropic_client_module
 from assist.llm.anthropic_client import AnthropicClient
+from assist.llm.base import LLMError
 
 
 class _FakeRetryableError(Exception):
@@ -172,3 +173,36 @@ def test_retries_exhausted_propagates_last_exception(
 
     assert calls["n"] == 3
     assert _no_real_sleep == [2.0, 4.0]
+
+
+def test_request_matches_current_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Niente `temperature` (rimossa dall'SDK 2) e `system` separato."""
+    client = _make_client()
+    sent: dict[str, Any] = {}
+
+    def _create(**kwargs: Any) -> Any:
+        sent.update(kwargs)
+        return _fake_response("ok")
+
+    monkeypatch.setattr(client.client.messages, "create", _create)
+    client.complete(prompt="ciao", system="regole")
+
+    assert sent["system"] == "regole"
+    assert sent["messages"] == [{"role": "user", "content": "ciao"}]
+    assert "temperature" not in sent
+
+
+@pytest.mark.parametrize("reason", ["max_tokens", "refusal"])
+def test_unusable_answer_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    client = _make_client()
+    response = SimpleNamespace(
+        content=[SimpleNamespace(text="meta' risp")], stop_reason=reason
+    )
+    monkeypatch.setattr(
+        client.client.messages, "create", lambda **_: response
+    )
+
+    with pytest.raises(LLMError):
+        client.complete(prompt="ciao")

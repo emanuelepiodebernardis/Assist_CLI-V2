@@ -13,13 +13,14 @@ import hmac
 import json
 import os
 from datetime import datetime, timezone
+from importlib.metadata import version
 
 from pydantic import BaseModel, Field, ValidationError
 
 from assist.verification.evidence import VerificationOutput
 
 TOOL_NAME = "assist-cli"
-TOOL_VERSION = "4.5"
+TOOL_VERSION = version("assist-cli")
 SCHEMA_VERSION = "1.0"
 SIGNING_KEY_ENV_VAR = "ASSIST_SIGNING_KEY"
 INTOTO_STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
